@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>My AI</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #111; color: #eee; display: flex; flex-direction: column; height: 100vh; }
+    header { padding: 10px 12px; background: #1b1b1b; display: flex; align-items: center; gap: 6px; border-bottom: 1px solid #2d2d2d; }
+    header strong { flex: 1; font-size: 16px; }
+    button { background: #2b2b2b; color: #fff; border: 1px solid #444; border-radius: 8px; padding: 7px 10px; font-size: 13px; cursor: pointer; }
+    button:active { background: #3d3d3d; }
+    button.primary { background: #2563eb; border-color: #2563eb; }
+    button.danger { background: #7f1d1d; border-color: #991b1b; }
+
+    #cfg { display: none; flex-direction: column; gap: 8px; padding: 12px; background: #181818; border-bottom: 1px solid #333; max-height: 55vh; overflow-y: auto; }
+    .presets { display: flex; gap: 6px; flex-wrap: wrap; }
+    .presets button { font-size: 12px; padding: 5px 8px; background: #242424; }
+    .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; font-size: 13px; }
+    input, textarea { background: #242424; color: #fff; border: 1px solid #444; border-radius: 8px; padding: 8px; font-size: 13px; width: 100%; }
+    #systemPrompt { min-height: 60px; resize: vertical; }
+
+    #chat { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .msg { padding: 10px 12px; border-radius: 10px; max-width: 88%; white-space: pre-wrap; word-break: break-word; line-height: 1.45; font-size: 14px; }
+    .user { background: #2563eb; align-self: flex-end; }
+    .ai { background: #262626; align-self: flex-start; border: 1px solid #333; }
+    .err { background: #450a0a; border-color: #7f1d1d; color: #fecaca; }
+
+    footer { padding: 10px; background: #1b1b1b; display: flex; gap: 8px; border-top: 1px solid #2d2d2d; }
+    #prompt { flex: 1; resize: none; height: 42px; max-height: 120px; }
+    #sendBtn { min-width: 60px; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>My AI</strong>
+    <button onclick="exportChat('md')">MD</button>
+    <button onclick="exportChat('json')">JSON</button>
+    <button onclick="toggleCfg()">설정</button>
+  </header>
+
+  <div id="cfg">
+    <div class="presets">
+      <button onclick="applyPreset('ollama')">Ollama(로컬)</button>
+      <button onclick="applyPreset('gemini')">Gemini</button>
+      <button onclick="applyPreset('openai')">OpenAI</button>
+    </div>
+    <input id="endpoint" placeholder="Endpoint URL" />
+    <input id="model" placeholder="Model (예: llama3.2, gemini-2.5-flash, gpt-4o-mini)" />
+    <input id="apikey" type="password" placeholder="API Key (Ollama는 비워두기)" />
+    <textarea id="systemPrompt" placeholder="시스템 프롬프트 (말투, 규칙, 페르소나)"></textarea>
+    <div class="row">
+      <label style="display:flex;align-items:center;gap:6px;">
+        <input id="stream" type="checkbox" style="width:auto;" checked /> 스트리밍 응답 사용
+      </label>
+      <button class="danger" onclick="clearChat()">대화 초기화</button>
+    </div>
+    <button class="primary" onclick="saveCfg(); toggleCfg();">저장 후 닫기</button>
+  </div>
+
+  <div id="chat"></div>
+
+  <footer>
+    <textarea id="prompt" placeholder="메시지 입력..."></textarea>
+    <button id="sendBtn" class="primary" onclick="sendMsg()">전송</button>
+  </footer>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const CFG_KEY = 'my_ai_cfg_v2';
+    const HIST_KEY = 'my_ai_hist_v2';
+
+    let cfg = JSON.parse(localStorage.getItem(CFG_KEY) || JSON.stringify({
+      endpoint: 'http://192.168.0.10:11434/v1/chat/completions',
+      model: 'llama3.2',
+      apikey: '',
+      systemPrompt: '핵심만 간결하고 정확하게 답변한다.',
+      stream: true
+    }));
+
+    let history = JSON.parse(localStorage.getItem(HIST_KEY) || '[]');
+    let controller = null;
+
+    function loadCfgToUI() {
+      $('endpoint').value = cfg.endpoint || '';
+      $('model').value = cfg.model || '';
+      $('apikey').value = cfg.apikey || '';
+      $('systemPrompt').value = cfg.systemPrompt || '';
+      $('stream').checked = cfg.stream !== false;
+    }
+
+    function saveCfg() {
+      cfg = {
+        endpoint: $('endpoint').value.trim(),
+        model: $('model').value.trim(),
+        apikey: $('apikey').value.trim(),
+        systemPrompt: $('systemPrompt').value.trim(),
+        stream: $('stream').checked
+      };
+      localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
+    }
+
+    function applyPreset(type) {
+      if (type === 'ollama') {
+        $('endpoint').value = 'http://192.168.0.10:11434/v1/chat/completions';
+        $('model').value = 'llama3.2';
+        $('apikey').value = '';
+      } else if (type === 'gemini') {
+        $('endpoint').value = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+        $('model').value = 'gemini-2.5-flash';
+      } else if (type === 'openai') {
+        $('endpoint').value = 'https://api.openai.com/v1/chat/completions';
+        $('model').value = 'gpt-4o-mini';
+      }
+      saveCfg();
+    }
+
+    function toggleCfg() {
+      const el = $('cfg');
+      el.style.display = el.style.display === 'flex' ? 'none' : 'flex';
+    }
+
+    function appendMsg(role, text, isErr = false) {
+      const d = document.createElement('div');
+      d.className = 'msg ' + role + (isErr ? ' err' : '');
+      d.textContent = text;
+      $('chat').appendChild(d);
+      $('chat').scrollTop = $('chat').scrollHeight;
+      return d;
+    }
+
+    function renderHistory() {
+      $('chat').innerHTML = '';
+      history.forEach(m => appendMsg(m.role === 'user' ? 'user' : 'ai', m.content));
+    }
+
+    function clearChat() {
+      if (!confirm('대화 기록을 모두 지울까요?')) return;
+      history = [];
+      localStorage.removeItem(HIST_KEY);
+      renderHistory();
+    }
+
+    function exportChat(format) {
+      if (!history.length) return alert('내보낼 대화가 없습니다.');
+      const ts = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      let content = '';
+      let mime = 'text/plain;charset=utf-8';
+      let ext = format;
+
+      if (format === 'json') {
+        content = JSON.stringify({ exportedAt: new Date().toISOString(), model: cfg.model, messages: history }, null, 2);
+        mime = 'application/json;charset=utf-8';
+      } else {
+        content = `# My AI Chat (${ts})\n\n` + history.map(m => `### ${m.role === 'user' ? 'User' : 'AI'}\n${m.content}`).join('\n\n---\n\n');
+        mime = 'text/markdown;charset=utf-8';
+      }
+
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `my-ai-chat-${ts}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    async function sendMsg() {
+      if (controller) {
+        controller.abort();
+        controller = null;
+        $('sendBtn').textContent = '전송';
+        return;
+      }
+
+      const content = $('prompt').value.trim();
+      if (!content) return;
+      saveCfg();
+
+      $('prompt').value = '';
+      appendMsg('user', content);
+      history.push({ role: 'user', content });
+
+      const aiEl = appendMsg('ai', '...');
+      const messages = [
+        ...(cfg.systemPrompt ? [{ role: 'system', content: cfg.systemPrompt }] : []),
+        ...history.slice(-20)
+      ];
+
+      const headers = { 'Content-Type': 'application/json' };
+      if (cfg.apikey) headers['Authorization'] = 'Bearer ' + cfg.apikey;
+
+      controller = new AbortController();
+      $('sendBtn').textContent = '중지';
+
+      try {
+        const res = await fetch(cfg.endpoint, {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify({
+            model: cfg.model,
+            messages,
+            stream: !!cfg.stream
+          })
+        });
+
+        if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+
+        let fullText = '';
+
+        if (cfg.stream && res.body) {
+          aiEl.textContent = '';
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || '';
+
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith('data:')) continue;
+              const payload = trimmed.slice(5).trim();
+              if (payload === '[DONE]') continue;
+              try {
+                const json = JSON.parse(payload);
+                const delta = json.choices?.[0]?.delta?.content || '';
+                if (delta) {
+                  fullText += delta;
+                  aiEl.textContent = fullText;
+                  $('chat').scrollTop = $('chat').scrollHeight;
+                }
+              } catch {}
+            }
+          }
+        } else {
+          const data = await res.json();
+          fullText = data.choices?.[0]?.message?.content ?? JSON.stringify(data);
+          aiEl.textContent = fullText;
+        }
+
+        if (fullText) {
+          history.push({ role: 'assistant', content: fullText });
+          localStorage.setItem(HIST_KEY, JSON.stringify(history.slice(-60)));
+        }
+      } catch (err) {
+        if (err.name === 'AbortError') {
+          aiEl.textContent += ' [중지됨]';
+        } else {
+          aiEl.className = 'msg ai err';
+          aiEl.textContent = '오류: ' + err.message;
+        }
+      } finally {
+        controller = null;
+        $('sendBtn').textContent = '전송';
+      }
+    }
+
+    $('prompt').addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendMsg();
+      }
+    });
+
+    loadCfgToUI();
+    renderHistory();
+  </script>
+</body>
+</html>
