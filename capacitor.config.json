@@ -1,0 +1,9 @@
+{
+  "appId": "com.local.myai",
+  "appName": "My AI",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  }
+}
